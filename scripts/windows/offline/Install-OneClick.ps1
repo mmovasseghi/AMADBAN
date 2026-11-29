@@ -97,7 +97,7 @@ function Test-PostgresReady([string]$superPassword) {
     $ErrorActionPreference = 'Continue'
     $env:PGPASSWORD = $superPassword
     try {
-        $out = & $psql -X -w -h 127.0.0.1 -p $dbPort -U postgres -d postgres -tAc 'SELECT 1' 2>$null
+        $out = & $psql -X -w -h 127.0.0.1 -p $dbPort -U postgres -d 'dbname=postgres connect_timeout=3' -tAc 'SELECT 1' 2>$null
         return ($LASTEXITCODE -eq 0 -and $out -eq '1')
     }
     finally {
@@ -131,7 +131,7 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
 function Invoke-AmadbanSql($psql, [string]$Database, [string]$Query, [string]$Operation, [string]$User = 'postgres') {
     # Avoid recording SQL text or native stderr, either of which can contain a password.
     $ErrorActionPreference = 'Continue'
-    $result = & $psql -X -w -h 127.0.0.1 -p $dbPort -U $User -d $Database -v ON_ERROR_STOP=1 -tAc $Query 2>$null
+    $result = & $psql -X -w -h 127.0.0.1 -p $dbPort -U $User -d "dbname=$Database connect_timeout=5" -v ON_ERROR_STOP=1 -tAc $Query 2>$null
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         Write-Step "PostgreSQL operation '$Operation' failed (psql exit code $exitCode)"

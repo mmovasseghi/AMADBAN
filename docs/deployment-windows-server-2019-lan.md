@@ -145,18 +145,22 @@ New-NetFirewallRule -DisplayName "Amadban HTTP (LAN)" `
 
 ## به‌روزرسانی نسخه
 
-```powershell
-cd C:\Amadban\scripts\windows
-.\Install-Amadban.ps1 -SourcePath C:\Amadban\src -LanPort 8088
-Restart-Service Amadban
-```
+برای نصب آفلاین، بستهٔ جدید را در پوشه‌ای جدا استخراج کنید و `INSTALL.bat` را با **Run as administrator** اجرا کنید. مراحل نصب با همان حساب‌ها و داده‌های موجود ادامه پیدا می‌کند. فرمان‌های نصب دستی در بخش «استقرار نسخه» مخصوص نصب از سورس هستند.
 
 ## پشتیبان پایگاه
 
+برای نصب یک‌کلیک، از `pg_dump.exe` همراه PostgreSQL آمادبان استفاده کنید. اگر PostgreSQL را دستی نصب کرده‌اید، مسیر `pg_dump.exe` همان نصب را جایگزین کنید. رمز `AMADBAN_DB_PASSWORD` را وقتی ابزار درخواست کرد، از `C:\Amadban\config\service.env` وارد کنید.
+
 ```powershell
-$env:PGPASSWORD = 'همان-رمز-amadban'
-& "C:\Program Files\PostgreSQL\17\bin\pg_dump.exe" -h localhost -U amadban -d amadban -Fc `
-  -f "C:\Amadban\backup\amadban-$(Get-Date -Format yyyyMMdd-HHmm).dump"
+$root = 'C:\Amadban'
+$port = 5432
+$entry = Get-Content "$root\config\service.env" | Where-Object { $_ -match '^AMADBAN_DB_PORT=' }
+if ($entry -match '^AMADBAN_DB_PORT=(\d+)$') { $port = [int]$Matches[1] }
+
+New-Item -ItemType Directory -Force "$root\backup" | Out-Null
+$backup = "$root\backup\amadban-$(Get-Date -Format yyyyMMdd-HHmmss).dump"
+& "$root\data\pgsql\bin\pg_dump.exe" -h 127.0.0.1 -p $port -U amadban -d amadban -W -Fc -f $backup
+if ($LASTEXITCODE -ne 0) { throw "pg_dump failed ($LASTEXITCODE): $backup" }
 ```
 
 ## متغیرهای محیط (مهم)
@@ -166,6 +170,7 @@ $env:PGPASSWORD = 'همان-رمز-amadban'
 | `ASPNETCORE_URLS` | `http://0.0.0.0:8088` — گوش دادن روی همه IP برای LAN |
 | `ASPNETCORE_ENVIRONMENT` | `Production` |
 | `AMADBAN_DB_HOST` | معمولاً `127.0.0.1` |
+| `AMADBAN_DB_PORT` | پورت ثبت‌شدهٔ PostgreSQL. پیش‌فرض نصب‌های قدیمی `5432` است. |
 | `AMADBAN_DB_PASSWORD` | رمز کاربر PostgreSQL |
 | `AMADBAN_ADMIN_PASSWORD` | رمز اول مدیر (یک‌بار روی DB خالی) |
 | `AMADBAN_KEYS` | `C:\Amadban\keys` |

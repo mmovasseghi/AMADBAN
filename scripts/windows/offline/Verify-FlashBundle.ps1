@@ -13,17 +13,21 @@ $missing = @()
 $required = @(
     (Join-Path $BundleRoot 'INSTALL.bat'),
     (Join-Path $BundleRoot 'install\Install-OneClick.ps1'),
-    (Join-Path $BundleRoot 'app\Amadban.exe')
+    (Join-Path $BundleRoot 'app\Amadban.exe'),
+    (Join-Path $BundleRoot 'app\Amadban.dll'),
+    (Join-Path $BundleRoot 'app\hostfxr.dll'),
+    (Join-Path $BundleRoot 'app\coreclr.dll'),
+    (Join-Path $BundleRoot 'app\database\schema.sql')
 )
 foreach ($path in $required) {
-    if (-not (Test-Path $path)) { $missing += $path }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $missing += $path }
 }
 
 $pg = Get-ChildItem (Join-Path $BundleRoot 'postgres') -Filter 'postgresql-*-windows-x64.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $pg) { $missing += 'postgres\postgresql-*-windows-x64.exe' }
 
 $vc = Join-Path $BundleRoot 'postgres\vcredist\VC_redist.x64.exe'
-if (-not (Test-Path $vc)) { $missing += 'postgres\vcredist\VC_redist.x64.exe (recommended)' }
+if (-not (Test-Path $vc)) { $missing += 'postgres\vcredist\VC_redist.x64.exe (required)' }
 
 if ($missing.Count -gt 0) {
     Write-Host 'This offline bundle is missing files:' -ForegroundColor Red

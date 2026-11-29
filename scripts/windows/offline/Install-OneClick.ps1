@@ -7,12 +7,16 @@ param(
     [string]$BundleRoot = '',
     [string]$InstallRoot = 'C:\Amadban',
     [ValidateRange(0, 65535)][int]$LanPort = 0,
-    [string]$PostgresServiceName = 'postgresql-amadban'
+    [string]$PostgresServiceName = 'postgresql-amadban',
+    [string]$LogPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
-function Write-Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
+function Write-Step($msg) {
+    Write-Host "`n==> $msg" -ForegroundColor Cyan
+    if ($LogPath) { Add-Content -LiteralPath $LogPath -Value "$(Get-Date -Format o) | $msg" }
+}
 
 function New-AmadbanPassword([int]$Length = 16) {
     $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -103,11 +107,6 @@ function Test-PostgresReady([string]$superPassword) {
 function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serviceName) {
     $installerPath = $installer.FullName
     if (-not (Test-Path $installerPath)) { throw "PostgreSQL installer missing: $installerPath" }
-    $vc = Join-Path (Split-Path $installerPath -Parent) 'vcredist\VC_redist.x64.exe'
-    if (Test-Path $vc) {
-        Write-Step 'Installing bundled VC++ runtime (offline)'
-        Start-Process -FilePath $vc -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru | Out-Null
-    }
     $args = @(
         '--mode', 'unattended',
         '--unattendedmodeui', 'none',
@@ -121,6 +120,7 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
     )
     Write-Step "Installing PostgreSQL from $(Split-Path $installerPath -Leaf)"
     $p = Start-Process -FilePath $installerPath -ArgumentList $args -Wait -PassThru
+    Write-Step "PostgreSQL installer exit code: $($p.ExitCode)"
     if ($p.ExitCode -ne 0) { throw "PostgreSQL installer exit code $($p.ExitCode)" }
     Start-Sleep -Seconds 5
     $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -187,6 +187,22 @@ if (-not $pgVars['POSTGRES_SUPER_PASSWORD']) {
 
 $superPassword = $pgVars['POSTGRES_SUPER_PASSWORD']
 
+$vc = Join-Path $postgresBundle 'vcredist\VC_redist.x64.exe'
+if (Test-Path -LiteralPath $vc -PathType Leaf) {
+    Write-Step 'Installing bundled Microsoft Visual C++ x64 runtime'
+    $vcLog = Join-Path $env:ProgramData 'Amadban\vc-redist.log'
+    $vcArgs = @('/install', '/quiet', '/norestart')
+    if ($LogPath) { $vcArgs += @('/log', ('"{0}"' -f $vcLog)) }
+    $vcInstall = Start-Process -FilePath $vc -ArgumentList $vcArgs -Wait -PassThru
+    Write-Step "Visual C++ runtime installer exit code: $($vcInstall.ExitCode)"
+    if ($vcInstall.ExitCode -eq 3010 -or $vcInstall.ExitCode -eq 1641) {
+        throw 'Restart Windows to complete the Visual C++ runtime installation, then run INSTALL.bat again.'
+    }
+    if ($vcInstall.ExitCode -ne 0 -and $vcInstall.ExitCode -ne 1638) {
+        throw "Visual C++ runtime installation failed with exit code $($vcInstall.ExitCode). See $vcLog."
+    }
+}
+
 if (-not (Test-PostgresReady $superPassword)) {
     $installer = Find-PostgresInstaller $postgresBundle
     if (-not (Test-AmadbanPort 5432)) {
@@ -211,7 +227,7 @@ See bundle/README.md
     if (-not (Test-PostgresReady $superPassword)) { throw 'PostgreSQL installed but not accepting connections' }
 }
 
-Write-Step 'Creating amadban database user'
+Write-Step 'Preparing the Amadban PostgreSQL database'
 Ensure-AmadbanDatabase $envVars['AMADBAN_DB_PASSWORD'] $superPassword
 
 $serviceName = 'Amadban'
@@ -291,6 +307,7 @@ do {
 
 if (-not $ready) { throw "Amadban did not respond on TCP port $LanPort. See the Application event log and check for a port conflict." }
 
+Write-Step "Amadban login page verified on TCP port $LanPort; configuring Windows Firewall"
 $ruleName = 'Amadban HTTP (LAN)'
 $rule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
 if ($rule) {

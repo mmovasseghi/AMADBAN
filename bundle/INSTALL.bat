@@ -1,14 +1,14 @@
 @echo off
 cd /d "%~dp0"
 echo Amadban offline install...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install\Run-Install.ps1" -BundleRoot "%~dp0"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0install\Run-Install.ps1" -BundleRoot "%~dp0."
 if errorlevel 1 (
   echo.
-  echo Install FAILED. See messages above.
-  pause
+  echo Install FAILED. See messages above and "%ProgramData%\Amadban\install.log".
+  if /i not "%~1"=="--no-pause" pause
   exit /b 1
 )
 echo.
 echo OK. Open the Local or LAN URL printed above.
-pause
+if /i not "%~1"=="--no-pause" pause
 exit /b 0

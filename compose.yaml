@@ -27,7 +27,7 @@ services:
       AMADBAN_ADMIN_PASSWORD: ${AMADBAN_ADMIN_PASSWORD:?Set AMADBAN_ADMIN_PASSWORD}
       AMADBAN_KEYS: /keys
     ports:
-      - "${AMADBAN_BIND_ADDRESS:-127.0.0.1}:${AMADBAN_PORT:-8088}:8080"
+      - "${AMADBAN_BIND_ADDRESS:-127.0.0.1}:${AMADBAN_PORT-8088}:8080"
     volumes:
       - keys:/keys
 volumes:

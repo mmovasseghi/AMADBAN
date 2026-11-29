@@ -25,22 +25,7 @@ docker compose ps
 
 ## راه‌اندازی روی LAN ایزوله
 
-ایمیج‌ها را روی دستگاهی که به مخازن لازم برای ساخت دسترسی دارد بسازید. فایل `.env` واقعی هر محیط را روی همان میزبان نگه دارید.
-
-```sh
-docker compose build
-docker compose pull db
-docker save -o amadban-images.tar amadban-web postgres:17-alpine
-```
-
-ایمیج‌ها، فایل Compose و نمونه تنظیمات را به میزبان LAN منتقل کنید. سپس با تنظیمات همان میزبان اجرا کنید.
-
-```sh
-docker load -i amadban-images.tar
-docker compose up -d --no-build --pull never
-```
-
-برای محیط بیمارستان، `AMADBAN_BIND_ADDRESS` را روی نشانی داخلی مجاز تنظیم کنید. اگر ترافیک خارج از میزبان می‌رود، دسترسی را به LAN مجاز و HTTPS مورد تأیید فناوری اطلاعات محدود کنید.
+[راهنمای نصب آفلاین لینوکس](docs/deployment-linux-offline.fa.md) روش ساخت بسته، انتقال به VPS و مشاهدهٔ پورت تخصیص‌یافته را توضیح می‌دهد.
 
 ## انتشار تست کنار فروشگاه
 

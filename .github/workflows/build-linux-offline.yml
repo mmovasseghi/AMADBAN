@@ -1,0 +1,47 @@
+name: Build Linux offline bundle
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'compose.yaml'
+      - 'Dockerfile'
+      - 'scripts/package-linux-offline.sh'
+      - '.github/workflows/build-linux-offline.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build bundle
+        run: bash scripts/package-linux-offline.sh
+
+      - name: Verify startup from the bundle
+        shell: bash
+        run: |
+          mkdir offline-test
+          tar -xzf dist/Amadban-Offline-Linux-amd64.tar.gz -C offline-test
+          cd offline-test
+          export COMPOSE_PROJECT_NAME=amadban-offline-test
+          export AMADBAN_DB_PASSWORD=local-test-db-password
+          export AMADBAN_ADMIN_PASSWORD=local-test-admin-password
+          cp .env.example .env
+          trap 'docker compose down --volumes' EXIT
+          mapfile -t images < <(docker compose config --images)
+          docker image rm "${images[@]}"
+          docker load -i amadban-images.tar
+          docker compose up -d --no-build --pull never
+          endpoint=$(docker compose port web 8080)
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 2 "http://$endpoint/Login" -o /dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Amadban-Offline-Linux-amd64
+          path: dist/Amadban-Offline-Linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0

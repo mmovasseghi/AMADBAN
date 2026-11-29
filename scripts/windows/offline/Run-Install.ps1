@@ -9,8 +9,15 @@ $ErrorActionPreference = 'Stop'
 $logDir = Join-Path $env:ProgramData 'Amadban'
 $logPath = Join-Path $logDir 'install.log'
 $tmp = $null
+$hasLock = $false
+$mutex = [System.Threading.Mutex]::new($false, 'Global\Amadban.OfflineSetup')
 
 try {
+    try {
+        $hasLock = $mutex.WaitOne(0)
+    }
+    catch [System.Threading.AbandonedMutexException] { $hasLock = $true }
+    if (-not $hasLock) { throw 'Amadban setup is already running. Wait for that window to finish.' }
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $build = [int]$windows.CurrentBuildNumber
@@ -46,7 +53,7 @@ try {
 }
 catch {
     # Record the exception type and numeric code without copying commands or credentials.
-    if (Test-Path -LiteralPath $logPath) {
+    if ($hasLock -and (Test-Path -LiteralPath $logPath)) {
         $failure = $_.Exception
         Add-Content -LiteralPath $logPath -Value "$(Get-Date -Format o) | Failed | $($failure.GetType().Name) | HRESULT $($failure.HResult)" -ErrorAction SilentlyContinue
     }
@@ -55,4 +62,6 @@ catch {
 }
 finally {
     if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    if ($hasLock) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }

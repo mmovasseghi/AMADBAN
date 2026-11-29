@@ -90,6 +90,14 @@ jobs:
           if (Get-Service Amadban -ErrorAction SilentlyContinue) { throw 'Incomplete bundle created the service' }
           Move-Item -LiteralPath "$vc.disabled" -Destination $vc
 
+          $schema = Join-Path $bundle 'app\database\schema.sql'
+          Move-Item -LiteralPath $schema -Destination "$schema.backup"
+          Set-Content -LiteralPath $schema -Value 'Corrupted test file'
+          & "$bundle\INSTALL.bat" --no-pause
+          if ($LASTEXITCODE -eq 0) { throw 'A corrupted file should fail verification' }
+          if (Get-Service Amadban -ErrorAction SilentlyContinue) { throw 'Corrupted bundle created the service' }
+          Move-Item -LiteralPath "$schema.backup" -Destination $schema -Force
+
           $dbConflict = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 5432)
           $dbConflict.ExclusiveAddressUse = $true
           $dbConflict.Start()
@@ -113,10 +121,17 @@ jobs:
 
           Stop-Service Amadban
           Stop-Service postgresql-amadban
+          if ((Get-Service Amadban).ServicesDependedOn.Name -notcontains 'postgresql-amadban') {
+            throw 'Windows service is missing its PostgreSQL startup dependency'
+          }
+          Move-Item -LiteralPath 'C:\Amadban\publish' -Destination 'C:\Amadban\publish.previous'
           & "$bundle\INSTALL.bat" --no-pause
           if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed to recover the stopped database service' }
           $second = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
           if ($first -ne $second) { throw 'Reinstall changed the configured port' }
+          if (-not (Select-String -LiteralPath "$env:ProgramData\Amadban\install.log" -SimpleMatch 'Restoring application files from an interrupted update')) {
+            throw 'The interrupted update was not recovered'
+          }
           $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
           if ($rule.LocalPort -ne "$port") { throw 'Unexpected Windows Firewall port' }
 

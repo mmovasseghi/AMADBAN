@@ -35,5 +35,27 @@ if ($missing.Count -gt 0) {
     exit 1
 }
 
+$manifest = Join-Path $BundleRoot 'SHA256SUMS'
+if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    foreach ($entry in (Get-Content -LiteralPath $manifest -Encoding UTF8)) {
+        if ($entry -notmatch '^([0-9a-f]{64}) [ *]((?:app|postgres)/.+)$') {
+            Write-Host 'Invalid bundle checksum manifest.' -ForegroundColor Red
+            exit 1
+        }
+        $expected = $Matches[1]
+        $relative = $Matches[2]
+        if (($relative -split '[/\\]') -contains '..' -or $relative -match '[:\\]') {
+            Write-Host 'Invalid path in bundle checksum manifest.' -ForegroundColor Red
+            exit 1
+        }
+        $path = Join-Path $BundleRoot $relative
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expected) {
+            Write-Host "Bundle checksum failed: $relative. Extract the ZIP again or replace the damaged copy." -ForegroundColor Red
+            exit 1
+        }
+    }
+}
+
 Write-Host 'Offline bundle is complete. Run INSTALL.bat as Administrator on the server.' -ForegroundColor Green
 exit 0

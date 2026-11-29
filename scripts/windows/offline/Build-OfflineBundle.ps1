@@ -64,6 +64,13 @@ if ($DownloadPrerequisites) {
     }
 }
 
+$resolvedOut = (Resolve-Path -LiteralPath $OutDir).Path
+Get-ChildItem -LiteralPath $appDir, $postgresDir -Recurse -File | ForEach-Object {
+    $relative = $_.FullName.Substring($resolvedOut.Length + 1).Replace('\', '/')
+    $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    "$hash  $relative"
+} | Set-Content -LiteralPath (Join-Path $OutDir 'SHA256SUMS') -Encoding UTF8
+
 Write-Host ""
 Write-Host "Bundle ready: $OutDir"
 Write-Host "Next: copy postgresql-*-windows-x64.exe into $postgresDir"

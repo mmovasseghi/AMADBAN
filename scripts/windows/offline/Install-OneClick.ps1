@@ -177,6 +177,8 @@ if ([string]::IsNullOrWhiteSpace($BundleRoot)) {
 $BundleRoot = (Resolve-Path $BundleRoot).Path
 $appSrc = Join-Path $BundleRoot 'app'
 $publish = Join-Path $InstallRoot 'publish'
+$stagedPublish = Join-Path $InstallRoot 'publish.next'
+$previousPublish = Join-Path $InstallRoot 'publish.previous'
 $keys = Join-Path $InstallRoot 'keys'
 $config = Join-Path $InstallRoot 'config'
 $envFile = Join-Path $config 'service.env'
@@ -189,7 +191,11 @@ if (-not (Test-Path (Join-Path $appSrc 'Amadban.exe')) -and -not (Test-Path (Joi
     throw "app folder incomplete. Run Build-OfflineBundle first. Expected: $appSrc"
 }
 
-New-Item -ItemType Directory -Force -Path $publish, $keys, $config, $dataRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $keys, $config, $dataRoot | Out-Null
+if ((Test-Path -LiteralPath $previousPublish) -and -not (Test-Path -LiteralPath $publish)) {
+    Write-Step 'Restoring application files from an interrupted update'
+    [System.IO.Directory]::Move($previousPublish, $publish)
+}
 
 $envVars = Read-ServiceEnv $envFile
 $pgVars = Read-ServiceEnv $pgMeta
@@ -276,6 +282,12 @@ $envVars['AMADBAN_DB_PORT'] = [string]$dbPort
 Write-Step 'Preparing the Amadban PostgreSQL database'
 Ensure-AmadbanDatabase $envVars['AMADBAN_DB_PASSWORD'] $superPassword
 
+Write-Step "Staging application files in $stagedPublish"
+if (Test-Path -LiteralPath $stagedPublish) {
+    Remove-Item -LiteralPath $stagedPublish -Recurse -Force
+}
+Copy-Item -LiteralPath $appSrc -Destination $stagedPublish -Recurse -Force
+
 $serviceName = 'Amadban'
 $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($LanPort -eq 0 -and $envVars['ASPNETCORE_URLS'] -match '^http://0\.0\.0\.0:([1-9][0-9]{0,4})$') {
@@ -304,9 +316,23 @@ catch {
 }
 $envVars['ASPNETCORE_URLS'] = "http://0.0.0.0:$LanPort"
 
-Write-Step "Copying application to $publish"
-if (Test-Path $publish) { Remove-Item $publish -Recurse -Force }
-Copy-Item -Path $appSrc -Destination $publish -Recurse -Force
+Write-Step "Activating staged application files in $publish"
+try {
+    if (Test-Path -LiteralPath $previousPublish) {
+        Remove-Item -LiteralPath $previousPublish -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $publish) {
+        [System.IO.Directory]::Move($publish, $previousPublish)
+    }
+    [System.IO.Directory]::Move($stagedPublish, $publish)
+}
+catch {
+    if ((Test-Path -LiteralPath $previousPublish) -and -not (Test-Path -LiteralPath $publish)) {
+        [System.IO.Directory]::Move($previousPublish, $publish)
+    }
+    if ($wasRunning) { Start-Service $serviceName -ErrorAction SilentlyContinue }
+    throw
+}
 
 Write-ServiceEnv $envFile $envVars
 Set-Content -Path $pgMeta -Encoding UTF8 -Value @(
@@ -328,7 +354,11 @@ elseif (Test-Path $dll) {
 else { throw 'Amadban.exe or Amadban.dll missing in publish' }
 
 $scAction = if ($svc) { 'config' } else { 'create' }
-sc.exe $scAction $serviceName binPath= $binPath start= auto DisplayName= "Amadban hospital LAN" | Out-Null
+$dependency = @()
+if (Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue) {
+    $dependency = @('depend=', $PostgresServiceName)
+}
+sc.exe $scAction $serviceName binPath= $binPath start= auto DisplayName= "Amadban hospital LAN" @dependency | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Step "Windows service registration failed (sc.exe $scAction exit code $LASTEXITCODE)"
     throw "sc.exe $scAction failed."
@@ -376,6 +406,10 @@ if ($rule) {
 }
 else {
     New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort $LanPort -RemoteAddress LocalSubnet -Action Allow | Out-Null
+}
+
+if (Test-Path -LiteralPath $previousPublish) {
+    Remove-Item -LiteralPath $previousPublish -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $lanAddresses = Get-NetIPAddress -AddressFamily IPv4 |

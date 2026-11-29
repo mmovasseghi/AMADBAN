@@ -39,6 +39,7 @@ cp "$ROOT/bundle/INSTALL.bat" "$OUT/INSTALL.bat"
 # UTF-8 Persian .bat breaks cmd.exe on Server 2019; thin wrapper calls ASCII INSTALL.bat
 printf '%s\r\n' '@echo off' 'call "%~dp0INSTALL.bat"' > "$OUT/نصب-آمادبان.bat"
 
+(cd "$OUT" && find app postgres -type f -exec shasum -a 256 {} + > SHA256SUMS)
 echo "$VERSION" > "$OUT/VERSION.txt"
 MANIFEST="$OUT/flash-bundle.manifest.txt"
 {

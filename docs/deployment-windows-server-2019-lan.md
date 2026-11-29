@@ -31,7 +31,7 @@
 1. پوشه را روی سرور باز کنید.
 2. **`نصب-آمادبان.bat`** → راست‌کلیک → **Run as administrator**
 3. منتظر بمانید تا PostgreSQL + سرویس **Amadban** + فایروال پورت **8088** آماده شود.
-4. از PCهای LAN: `http://<IP-ثابت-سرور>:8088/Login` — کاربر `admin`، رمز در `C:\Amadban\config\service.env`.
+4. از PCهای LAN: نشانی `LAN` نمایش‌داده‌شده در پایان نصب — کاربر `admin`، رمز در `C:\Amadban\config\service.env`.
 
 جزئیات و ساختار بسته: [bundle/README.md](../bundle/README.md).
 

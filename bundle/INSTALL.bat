@@ -9,6 +9,6 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo OK. Open http://127.0.0.1:8088/Login  user: admin  password: C:\Amadban\config\service.env
+echo OK. Open the Local or LAN URL printed above.
 pause
 exit /b 0

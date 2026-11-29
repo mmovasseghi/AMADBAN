@@ -1,6 +1,12 @@
 name: Build Windows offline flash bundle
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/windows/offline/**'
+      - 'scripts/package-windows-offline.sh'
+      - 'bundle/**'
+      - '.github/workflows/build-windows-offline-release.yml'
   push:
     branches: [main]
     paths:
@@ -17,7 +23,7 @@ on:
       - 'offline-v*'
 
 concurrency:
-  group: offline-flash-bundle
+  group: offline-flash-bundle-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -53,6 +59,7 @@ jobs:
           name: Amadban-Offline-Windows
           path: dist/Amadban-Offline-Windows.zip
           retention-days: 90
+          compression-level: 0
 
       - name: Publish GitHub Release (tags only)
         if: github.ref_type == 'tag'
@@ -60,3 +67,35 @@ jobs:
         with:
           files: dist/Amadban-Offline-Windows.zip
           generate_release_notes: true
+
+  verify-install:
+    if: github.event_name == 'pull_request'
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Amadban-Offline-Windows
+
+      - name: Install from the Windows bundle
+        shell: powershell
+        run: |
+          Expand-Archive Amadban-Offline-Windows.zip -DestinationPath offline
+          $bundle = (Get-ChildItem offline -Directory | Select-Object -First 1).FullName
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$bundle/install/Verify-FlashBundle.ps1" -BundleRoot $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Offline bundle is incomplete' }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$bundle/install/Run-Install.ps1" -BundleRoot $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Offline installation failed' }
+          $envFile = 'C:\Amadban\config\service.env'
+          $first = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+          if ($first -notmatch '^ASPNETCORE_URLS=http://0\.0\.0\.0:(\d+)$') { throw 'Missing configured port' }
+          $port = [int]$Matches[1]
+          if ($port -lt 20000 -or $port -gt 49151) { throw "Unexpected setup port: $port" }
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$bundle/install/Run-Install.ps1" -BundleRoot $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed' }
+          $second = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+          if ($first -ne $second) { throw 'Reinstall changed the configured port' }
+          $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
+          if ($rule.LocalPort -ne "$port") { throw 'Unexpected Windows Firewall port' }

@@ -1,7 +1,8 @@
 #Requires -RunAsAdministrator
 # ASCII launcher for Server 2019: reads Install-OneClick.ps1 as UTF-8, runs as UTF-16.
 param(
-    [string]$BundleRoot = ''
+    [string]$BundleRoot = '',
+    [ValidateRange(0, 65535)][int]$LanPort = 0
 )
 
 if ([string]::IsNullOrWhiteSpace($BundleRoot)) {
@@ -20,8 +21,12 @@ $unicode = New-Object System.Text.UnicodeEncoding $false, $true
 [System.IO.File]::WriteAllText($tmp, $text, $unicode)
 
 try {
-    & $tmp -BundleRoot $BundleRoot
-    exit $LASTEXITCODE
+    & $tmp -BundleRoot $BundleRoot -LanPort $LanPort
+    exit 0
+}
+catch {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    exit 1
 }
 finally {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue

@@ -5,6 +5,14 @@ on:
     paths:
       - 'compose.yaml'
       - 'Dockerfile'
+      - '.dockerignore'
+      - '.env.example'
+      - 'Amadban.csproj'
+      - '**/*.cs'
+      - 'Pages/**'
+      - 'wwwroot/**'
+      - 'database/**'
+      - 'docs/deployment-linux-offline.fa.md'
       - 'scripts/package-linux-offline.sh'
       - '.github/workflows/build-linux-offline.yml'
 

@@ -26,10 +26,10 @@ $vc = Join-Path $BundleRoot 'postgres\vcredist\VC_redist.x64.exe'
 if (-not (Test-Path $vc)) { $missing += 'postgres\vcredist\VC_redist.x64.exe (recommended)' }
 
 if ($missing.Count -gt 0) {
-    Write-Host 'این فلش برای نصب آفلاین کامل نیست:' -ForegroundColor Red
+    Write-Host 'This offline bundle is missing files:' -ForegroundColor Red
     $missing | ForEach-Object { Write-Host "  - $_" }
     exit 1
 }
 
-Write-Host 'فلش آماده است: نصب-آمادبان.bat را روی سرور با Administrator اجرا کنید.' -ForegroundColor Green
+Write-Host 'Offline bundle is complete. Run INSTALL.bat as Administrator on the server.' -ForegroundColor Green
 exit 0

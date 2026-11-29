@@ -76,6 +76,7 @@ function Find-PostgresInstaller($dir) {
 
 function Get-PsqlPath {
     $candidates = @(
+        (Join-Path $dataRoot 'pgsql\bin\psql.exe'),
         'C:\Program Files\PostgreSQL\17\bin\psql.exe',
         'C:\Program Files\PostgreSQL\16\bin\psql.exe',
         'C:\Program Files\PostgreSQL\15\bin\psql.exe'
@@ -87,15 +88,22 @@ function Get-PsqlPath {
 function Test-PostgresReady([string]$superPassword) {
     $psql = Get-PsqlPath
     if (-not $psql) { return $false }
+    # Windows PowerShell 5.1 treats redirected native stderr as a PowerShell error.
+    $ErrorActionPreference = 'Continue'
     $env:PGPASSWORD = $superPassword
-    $out = & $psql -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' 2>$null
-    Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
-    return ($out -eq '1')
+    try {
+        $out = & $psql -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' 2>$null
+        return ($LASTEXITCODE -eq 0 -and $out -eq '1')
+    }
+    finally {
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+    }
 }
 
 function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serviceName) {
-    if (-not (Test-Path $installer)) { throw "PostgreSQL installer missing: $installer" }
-    $vc = Join-Path (Split-Path $installer -Parent) 'vcredist\VC_redist.x64.exe'
+    $installerPath = $installer.FullName
+    if (-not (Test-Path $installerPath)) { throw "PostgreSQL installer missing: $installerPath" }
+    $vc = Join-Path (Split-Path $installerPath -Parent) 'vcredist\VC_redist.x64.exe'
     if (Test-Path $vc) {
         Write-Step 'Installing bundled VC++ runtime (offline)'
         Start-Process -FilePath $vc -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru | Out-Null
@@ -106,12 +114,13 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
         '--superpassword', $superPassword,
         '--serverport', '5432',
         '--servicename', $serviceName,
-        "--datadir", (Join-Path $dataRoot 'pgsql-data'),
+        '--prefix', ('"{0}"' -f (Join-Path $dataRoot 'pgsql')),
+        '--datadir', ('"{0}"' -f (Join-Path $dataRoot 'pgsql-data')),
         '--install_runtimes', '0',
         '--enable_acledit', '0'
     )
-    Write-Step "Installing PostgreSQL from $(Split-Path $installer -Leaf)"
-    $p = Start-Process -FilePath $installer.FullName -ArgumentList $args -Wait -PassThru
+    Write-Step "Installing PostgreSQL from $(Split-Path $installerPath -Leaf)"
+    $p = Start-Process -FilePath $installerPath -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "PostgreSQL installer exit code $($p.ExitCode)" }
     Start-Sleep -Seconds 5
     $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -168,6 +177,7 @@ if ($isNew) {
 if (-not $envVars['AMADBAN_ADMIN_PASSWORD'] -or $envVars['AMADBAN_ADMIN_PASSWORD'].Length -lt 12) {
     $envVars['AMADBAN_ADMIN_PASSWORD'] = New-AmadbanPassword 16
 }
+$envVars['AMADBAN_DB_HOST'] = '127.0.0.1'
 $envVars['AMADBAN_KEYS'] = $keys
 $envVars['ASPNETCORE_ENVIRONMENT'] = 'Production'
 
@@ -179,17 +189,16 @@ $superPassword = $pgVars['POSTGRES_SUPER_PASSWORD']
 
 if (-not (Test-PostgresReady $superPassword)) {
     $installer = Find-PostgresInstaller $postgresBundle
-    $anyPg = Get-Service -Name 'postgresql*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 1
-    if ($installer) {
-        Install-PostgresFromBundle $installer $superPassword $dataRoot $PostgresServiceName
+    if (-not (Test-AmadbanPort 5432)) {
+        throw "PostgreSQL on TCP 5432 is already in use or reserved. If it is an existing PostgreSQL instance, set its superuser password in $pgMeta and retry."
     }
-    elseif ($anyPg) {
-        Write-Step "Using existing PostgreSQL service: $($anyPg.Name)"
-        if (-not (Test-PostgresReady $superPassword)) {
-            Write-Warning 'Existing PostgreSQL found but superuser password does not match postgres.env.'
-            Write-Warning "Set POSTGRES_SUPER_PASSWORD in $pgMeta to your postgres user password, then re-run."
-            throw 'Cannot connect to PostgreSQL'
-        }
+    if ($installer) {
+        Set-Content -Path $pgMeta -Encoding UTF8 -Value @(
+            '# PostgreSQL superuser password - protect this file',
+            "POSTGRES_SUPER_PASSWORD=$superPassword",
+            "POSTGRES_SERVICE=$PostgresServiceName"
+        )
+        Install-PostgresFromBundle $installer $superPassword $dataRoot $PostgresServiceName
     }
     else {
         throw @"

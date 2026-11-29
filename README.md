@@ -18,8 +18,8 @@ docker compose ps
 سرور **به اینترنت وصل نیست**؛ همه‌چیز را **یک بار از GitHub** می‌گیرید و روی فلش می‌ریزید:
 
 1. مخزن → **Actions** → **Build Windows offline flash bundle** → Run workflow  
-2. Artifact: **`Amadban-Offline-Windows.zip`** (برنامه + PostgreSQL + نصب)  
-3. روی سرور: **`نصب-آمادبان.bat`** با Administrator  
+2. بستهٔ کامل **`Amadban-Offline-Windows.zip`** (برنامه همراه .NET، PostgreSQL و VC++) را استخراج کنید.
+3. کل پوشه را به دیسک سرور منتقل کنید و **`INSTALL.bat`** را با **Run as administrator** اجرا کنید. نشانی LAN بعد از بررسی صفحهٔ ورود نمایش داده می‌شود.
 
 جزئیات: [docs/FLASH-USB.fa.md](docs/FLASH-USB.fa.md) · [bundle/README.md](bundle/README.md) · [deployment-windows-2019](docs/deployment-windows-server-2019-lan.md)
 

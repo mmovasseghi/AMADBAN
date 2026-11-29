@@ -21,7 +21,7 @@
 1. ZIP را باز کن (Extract).
 2. کل پوشهٔ داخلش (مثلاً `Amadban-Offline-...`) را روی فلش کپی کن.
 3. باید این‌ها را ببینی:
-   - `نصب-آمادبان.bat`
+   - `INSTALL.bat`
    - `app/` (برنامه self-contained)
    - `postgres/postgresql-17.4-1-windows-x64.exe`
    - `postgres/vcredist/VC_redist.x64.exe`

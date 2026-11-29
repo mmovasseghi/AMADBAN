@@ -153,3 +153,40 @@ jobs:
             if ($newDbPort -ne $dbPort) { throw 'Reinstall changed the database port' }
           }
           finally { $lanConflict.Stop() }
+
+      - name: Verify administrator login and operational pages
+        shell: powershell
+        run: |
+          $config = @{}
+          Get-Content -LiteralPath 'C:\Amadban\config\service.env' | ForEach-Object {
+            if ($_ -match '^([^#=]+)=(.*)$') { $config[$Matches[1]] = $Matches[2] }
+          }
+          $base = $config['ASPNETCORE_URLS'].Replace('0.0.0.0', '127.0.0.1')
+          $adminPassword = $config['AMADBAN_ADMIN_PASSWORD']
+          if (-not $adminPassword) { throw 'The administrator password was not initialized' }
+
+          $login = Invoke-WebRequest -Uri "$base/Login" -UseBasicParsing -SessionVariable session -TimeoutSec 15
+          $token = [regex]::Match($login.Content, 'name="__RequestVerificationToken"[^>]*value="([^"]+)"')
+          if (-not $token.Success) { throw 'Login page did not return an antiforgery token' }
+          $body = @{
+            Username = 'admin'
+            Password = $adminPassword
+            __RequestVerificationToken = [System.Net.WebUtility]::HtmlDecode($token.Groups[1].Value)
+          }
+          Invoke-WebRequest -Uri "$base/Login" -UseBasicParsing -WebSession $session -TimeoutSec 15 -Method Post -Body $body | Out-Null
+          if ($session.Cookies.GetCookies([uri]$base)['Amadban.Session'] -eq $null) {
+            throw 'Administrator login did not create an authenticated session'
+          }
+
+          foreach ($path in @('/Index', '/Stock', '/Invoices/New', '/Bank')) {
+            $page = Invoke-WebRequest -Uri "$base$path" -UseBasicParsing -WebSession $session -TimeoutSec 15
+            if ($page.StatusCode -ne 200 -or $page.BaseResponse.ResponseUri.AbsolutePath -in @('/Login', '/Denied', '/Error')) {
+              throw "Authenticated page did not load: $path"
+            }
+            Write-Host "Verified $path"
+          }
+          foreach ($path in @('/site.css', '/site.js', '/icons.svg')) {
+            $asset = Invoke-WebRequest -Uri "$base$path" -UseBasicParsing -TimeoutSec 15
+            if ($asset.StatusCode -ne 200 -or -not $asset.RawContentLength) { throw "Local asset did not load: $path" }
+            Write-Host "Verified $path"
+          }

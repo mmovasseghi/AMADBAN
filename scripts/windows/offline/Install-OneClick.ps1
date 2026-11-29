@@ -64,6 +64,7 @@ function Write-ServiceEnv($path, $hash) {
         'ASPNETCORE_ENVIRONMENT=Production',
         "ASPNETCORE_URLS=$($hash['ASPNETCORE_URLS'])",
         'AMADBAN_DB_HOST=127.0.0.1',
+        "AMADBAN_DB_PORT=$($hash['AMADBAN_DB_PORT'])",
         "AMADBAN_DB_PASSWORD=$($hash['AMADBAN_DB_PASSWORD'])",
         "AMADBAN_ADMIN_PASSWORD=$($hash['AMADBAN_ADMIN_PASSWORD'])",
         "AMADBAN_KEYS=$($hash['AMADBAN_KEYS'])"
@@ -96,7 +97,7 @@ function Test-PostgresReady([string]$superPassword) {
     $ErrorActionPreference = 'Continue'
     $env:PGPASSWORD = $superPassword
     try {
-        $out = & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' 2>$null
+        $out = & $psql -X -w -h 127.0.0.1 -p $dbPort -U postgres -d postgres -tAc 'SELECT 1' 2>$null
         return ($LASTEXITCODE -eq 0 -and $out -eq '1')
     }
     finally {
@@ -111,7 +112,7 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
         '--mode', 'unattended',
         '--unattendedmodeui', 'none',
         '--superpassword', $superPassword,
-        '--serverport', '5432',
+        '--serverport', [string]$dbPort,
         '--servicename', $serviceName,
         '--prefix', ('"{0}"' -f (Join-Path $dataRoot 'pgsql')),
         '--datadir', ('"{0}"' -f (Join-Path $dataRoot 'pgsql-data')),
@@ -130,7 +131,7 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
 function Invoke-AmadbanSql($psql, [string]$Database, [string]$Query, [string]$Operation, [string]$User = 'postgres') {
     # Avoid recording SQL text or native stderr, either of which can contain a password.
     $ErrorActionPreference = 'Continue'
-    $result = & $psql -X -w -h 127.0.0.1 -U $User -d $Database -v ON_ERROR_STOP=1 -tAc $Query 2>$null
+    $result = & $psql -X -w -h 127.0.0.1 -p $dbPort -U $User -d $Database -v ON_ERROR_STOP=1 -tAc $Query 2>$null
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         Write-Step "PostgreSQL operation '$Operation' failed (psql exit code $exitCode)"
@@ -194,6 +195,15 @@ $envVars = Read-ServiceEnv $envFile
 $pgVars = Read-ServiceEnv $pgMeta
 if ($pgVars['POSTGRES_SERVICE']) { $PostgresServiceName = $pgVars['POSTGRES_SERVICE'] }
 $isNew = -not $envVars['AMADBAN_DB_PASSWORD']
+$dbPort = 5432
+$savedDbPort = $pgVars['POSTGRES_PORT']
+if (-not $savedDbPort) { $savedDbPort = $envVars['AMADBAN_DB_PORT'] }
+if ($savedDbPort) {
+    if (-not [int]::TryParse($savedDbPort, [ref]$dbPort) -or $dbPort -lt 1 -or $dbPort -gt 65535) {
+        throw 'The saved PostgreSQL port is invalid.'
+    }
+}
+$automaticLanPort = $LanPort -eq 0
 
 if ($isNew) {
     $envVars['AMADBAN_DB_PASSWORD'] = New-AmadbanPassword 20
@@ -236,26 +246,33 @@ if (-not (Test-PostgresReady $superPassword)) {
         if ($pgService.Status -eq 'Stopped') { Start-Service $PostgresServiceName }
     }
     else {
-        if (-not (Test-AmadbanPort 5432)) {
-            Write-Step 'PostgreSQL port 5432 is occupied or reserved and the saved credentials did not connect.'
-            throw "TCP 5432 is occupied or reserved. If an existing PostgreSQL instance is the intended database, check its superuser credentials in $pgMeta."
+        if (-not $isNew -or (Test-Path -LiteralPath (Join-Path $dataRoot 'pgsql-data'))) {
+            Write-Step "Existing database could not be reached on port $dbPort and its Windows service was not found."
+            throw 'Existing database needs recovery. Setup will not create a replacement database.'
+        }
+        if (-not (Test-AmadbanPort $dbPort)) {
+            $previousDbPort = $dbPort
+            $dbPort = Get-FreeAmadbanPort
+            Write-Step "PostgreSQL port $previousDbPort is unavailable; using port $dbPort for the new database."
         }
         $installer = Find-PostgresInstaller $postgresBundle
         if (-not $installer) { throw 'The PostgreSQL installer is missing from the offline bundle.' }
         Set-Content -Path $pgMeta -Encoding UTF8 -Value @(
             '# PostgreSQL superuser password - protect this file',
             "POSTGRES_SUPER_PASSWORD=$superPassword",
-            "POSTGRES_SERVICE=$PostgresServiceName"
+            "POSTGRES_SERVICE=$PostgresServiceName",
+            "POSTGRES_PORT=$dbPort"
         )
         Install-PostgresFromBundle $installer $superPassword $dataRoot $PostgresServiceName
     }
     Write-Step 'Waiting for PostgreSQL to accept local connections'
     if (-not (Wait-AmadbanPostgres $superPassword)) {
-        Write-Step 'PostgreSQL did not accept the saved superuser credentials on localhost:5432.'
+        Write-Step "PostgreSQL did not accept the saved superuser credentials on localhost:$dbPort."
         throw 'PostgreSQL did not accept connections. Check the PostgreSQL service and the saved credentials.'
     }
 }
 
+$envVars['AMADBAN_DB_PORT'] = [string]$dbPort
 Write-Step 'Preparing the Amadban PostgreSQL database'
 Ensure-AmadbanDatabase $envVars['AMADBAN_DB_PASSWORD'] $superPassword
 
@@ -269,9 +286,16 @@ if ($svc -and $svc.Status -ne 'Stopped') {
     Stop-Service $serviceName
 }
 try {
-    if ($LanPort -eq 0) { $LanPort = Get-FreeAmadbanPort }
-    if (-not (Test-AmadbanPort $LanPort)) {
-        throw "TCP port $LanPort is in use or reserved. Specify a different -LanPort."
+    if ($LanPort -eq 0) {
+        $LanPort = Get-FreeAmadbanPort
+    }
+    elseif (-not (Test-AmadbanPort $LanPort)) {
+        if (-not $automaticLanPort) {
+            throw "Requested LAN port $LanPort is in use or reserved."
+        }
+        $previousLanPort = $LanPort
+        $LanPort = Get-FreeAmadbanPort
+        Write-Step "LAN port $previousLanPort is unavailable; using port $LanPort."
     }
 }
 catch {
@@ -288,7 +312,8 @@ Write-ServiceEnv $envFile $envVars
 Set-Content -Path $pgMeta -Encoding UTF8 -Value @(
     '# PostgreSQL superuser password - protect this file',
     "POSTGRES_SUPER_PASSWORD=$superPassword",
-    "POSTGRES_SERVICE=$PostgresServiceName"
+    "POSTGRES_SERVICE=$PostgresServiceName",
+    "POSTGRES_PORT=$dbPort"
 )
 
 $exe = Join-Path $publish 'Amadban.exe'

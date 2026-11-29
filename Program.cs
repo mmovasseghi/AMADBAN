@@ -16,6 +16,7 @@ if (string.IsNullOrWhiteSpace(connection))
     connection = new NpgsqlConnectionStringBuilder
     {
         Host = builder.Configuration["AMADBAN_DB_HOST"] ?? "localhost",
+        Port = builder.Configuration.GetValue("AMADBAN_DB_PORT", 5432),
         Database = "amadban",
         Username = "amadban",
         Password = builder.Configuration["AMADBAN_DB_PASSWORD"]

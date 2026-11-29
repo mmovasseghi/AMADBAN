@@ -90,12 +90,22 @@ jobs:
           if (Get-Service Amadban -ErrorAction SilentlyContinue) { throw 'Incomplete bundle created the service' }
           Move-Item -LiteralPath "$vc.disabled" -Destination $vc
 
-          & "$bundle\INSTALL.bat" --no-pause
-          if ($LASTEXITCODE -ne 0) { throw 'Offline installation failed' }
+          $dbConflict = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 5432)
+          $dbConflict.ExclusiveAddressUse = $true
+          $dbConflict.Start()
+          try {
+            & "$bundle\INSTALL.bat" --no-pause
+            if ($LASTEXITCODE -ne 0) { throw 'Offline installation failed with the default database port occupied' }
+          }
+          finally { $dbConflict.Stop() }
           if (-not (Select-String -LiteralPath "$env:ProgramData\Amadban\install.log" -SimpleMatch 'Setup succeeded.')) {
             throw 'Successful installation was not logged'
           }
           $envFile = 'C:\Amadban\config\service.env'
+          $dbPort = Get-Content $envFile | Where-Object { $_ -match '^AMADBAN_DB_PORT=' }
+          if ($dbPort -notmatch '^AMADBAN_DB_PORT=(\d+)$' -or $dbPort -eq 'AMADBAN_DB_PORT=5432') {
+            throw 'Setup did not select an alternate database port'
+          }
           $first = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
           if ($first -notmatch '^ASPNETCORE_URLS=http://0\.0\.0\.0:(\d+)$') { throw 'Missing configured port' }
           $port = [int]$Matches[1]
@@ -109,3 +119,22 @@ jobs:
           if ($first -ne $second) { throw 'Reinstall changed the configured port' }
           $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
           if ($rule.LocalPort -ne "$port") { throw 'Unexpected Windows Firewall port' }
+
+          Stop-Service Amadban
+          $lanConflict = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+          $lanConflict.ExclusiveAddressUse = $true
+          $lanConflict.Start()
+          try {
+            & "$bundle\INSTALL.bat" --no-pause
+            if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed with the saved LAN port occupied' }
+            $newUrl = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+            if ($newUrl -eq $first -or $newUrl -notmatch '^ASPNETCORE_URLS=http://0\.0\.0\.0:(\d+)$') {
+              throw 'Setup did not choose an alternate LAN port'
+            }
+            $newPort = $Matches[1]
+            $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
+            if ($rule.LocalPort -ne $newPort) { throw 'Firewall did not follow the new LAN port' }
+            $newDbPort = Get-Content $envFile | Where-Object { $_ -match '^AMADBAN_DB_PORT=' }
+            if ($newDbPort -ne $dbPort) { throw 'Reinstall changed the database port' }
+          }
+          finally { $lanConflict.Stop() }

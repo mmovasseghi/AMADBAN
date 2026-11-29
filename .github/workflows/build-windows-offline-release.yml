@@ -101,8 +101,10 @@ jobs:
           $port = [int]$Matches[1]
           if ($port -lt 20000 -or $port -gt 49151) { throw "Unexpected setup port: $port" }
 
+          Stop-Service Amadban
+          Stop-Service postgresql-amadban
           & "$bundle\INSTALL.bat" --no-pause
-          if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed to recover the stopped database service' }
           $second = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
           if ($first -ne $second) { throw 'Reinstall changed the configured port' }
           $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter

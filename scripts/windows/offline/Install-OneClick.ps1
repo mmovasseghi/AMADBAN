@@ -96,7 +96,7 @@ function Test-PostgresReady([string]$superPassword) {
     $ErrorActionPreference = 'Continue'
     $env:PGPASSWORD = $superPassword
     try {
-        $out = & $psql -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' 2>$null
+        $out = & $psql -X -w -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' 2>$null
         return ($LASTEXITCODE -eq 0 -and $out -eq '1')
     }
     finally {
@@ -127,23 +127,47 @@ function Install-PostgresFromBundle($installer, $superPassword, $dataRoot, $serv
     if ($svc -and $svc.Status -ne 'Running') { Start-Service $serviceName }
 }
 
+function Invoke-AmadbanSql($psql, [string]$Database, [string]$Query, [string]$Operation, [string]$User = 'postgres') {
+    # Avoid recording SQL text or native stderr, either of which can contain a password.
+    $ErrorActionPreference = 'Continue'
+    $result = & $psql -X -w -h 127.0.0.1 -U $User -d $Database -v ON_ERROR_STOP=1 -tAc $Query 2>$null
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        Write-Step "PostgreSQL operation '$Operation' failed (psql exit code $exitCode)"
+        throw "PostgreSQL operation '$Operation' failed (psql exit code $exitCode)."
+    }
+    return $result
+}
+
 function Ensure-AmadbanDatabase($dbPassword, $superPassword) {
     $psql = Get-PsqlPath
     if (-not $psql) { throw 'psql.exe not found after PostgreSQL install' }
     $pwdSql = $dbPassword -replace "'", "''"
     $env:PGPASSWORD = $superPassword
-    $exists = & $psql -h 127.0.0.1 -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='amadban'" 2>$null
-    if ($exists -ne '1') {
-        & $psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE USER amadban WITH PASSWORD '$pwdSql';" | Out-Null
+    try {
+        $exists = Invoke-AmadbanSql $psql postgres "SELECT 1 FROM pg_roles WHERE rolname='amadban'" 'Check application role'
+        $action = if ($exists -eq '1') { 'ALTER' } else { 'CREATE' }
+        Invoke-AmadbanSql $psql postgres "$action USER amadban WITH PASSWORD '$pwdSql';" 'Configure application role' | Out-Null
+        $dbExists = Invoke-AmadbanSql $psql postgres "SELECT 1 FROM pg_database WHERE datname='amadban'" 'Check application database'
+        if ($dbExists -ne '1') {
+            Invoke-AmadbanSql $psql postgres 'CREATE DATABASE amadban OWNER amadban;' 'Create application database' | Out-Null
+        }
+
+        $env:PGPASSWORD = $dbPassword
+        Invoke-AmadbanSql $psql amadban 'SELECT 1' 'Verify application database login' -User amadban | Out-Null
     }
-    else {
-        & $psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER USER amadban WITH PASSWORD '$pwdSql';" | Out-Null
+    finally {
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
     }
-    $dbExists = & $psql -h 127.0.0.1 -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='amadban'" 2>$null
-    if ($dbExists -ne '1') {
-        & $psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE amadban OWNER amadban;" | Out-Null
-    }
-    Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+}
+
+function Wait-AmadbanPostgres([string]$superPassword) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        if (Test-PostgresReady $superPassword) { return $true }
+        Start-Sleep -Seconds 2
+    } while ([DateTime]::UtcNow -lt $deadline)
+    return $false
 }
 
 if ([string]::IsNullOrWhiteSpace($BundleRoot)) {
@@ -168,6 +192,7 @@ New-Item -ItemType Directory -Force -Path $publish, $keys, $config, $dataRoot | 
 
 $envVars = Read-ServiceEnv $envFile
 $pgVars = Read-ServiceEnv $pgMeta
+if ($pgVars['POSTGRES_SERVICE']) { $PostgresServiceName = $pgVars['POSTGRES_SERVICE'] }
 $isNew = -not $envVars['AMADBAN_DB_PASSWORD']
 
 if ($isNew) {
@@ -203,12 +228,20 @@ if (Test-Path -LiteralPath $vc -PathType Leaf) {
     }
 }
 
+Write-Step 'Checking local PostgreSQL'
 if (-not (Test-PostgresReady $superPassword)) {
-    $installer = Find-PostgresInstaller $postgresBundle
-    if (-not (Test-AmadbanPort 5432)) {
-        throw "PostgreSQL on TCP 5432 is already in use or reserved. If it is an existing PostgreSQL instance, set its superuser password in $pgMeta and retry."
+    $pgService = Get-Service -Name $PostgresServiceName -ErrorAction SilentlyContinue
+    if ($pgService) {
+        Write-Step "Recovering existing PostgreSQL service $PostgresServiceName (status: $($pgService.Status))"
+        if ($pgService.Status -eq 'Stopped') { Start-Service $PostgresServiceName }
     }
-    if ($installer) {
+    else {
+        if (-not (Test-AmadbanPort 5432)) {
+            Write-Step 'PostgreSQL port 5432 is occupied or reserved and the saved credentials did not connect.'
+            throw "TCP 5432 is occupied or reserved. If an existing PostgreSQL instance is the intended database, check its superuser credentials in $pgMeta."
+        }
+        $installer = Find-PostgresInstaller $postgresBundle
+        if (-not $installer) { throw 'The PostgreSQL installer is missing from the offline bundle.' }
         Set-Content -Path $pgMeta -Encoding UTF8 -Value @(
             '# PostgreSQL superuser password - protect this file',
             "POSTGRES_SUPER_PASSWORD=$superPassword",
@@ -216,15 +249,11 @@ if (-not (Test-PostgresReady $superPassword)) {
         )
         Install-PostgresFromBundle $installer $superPassword $dataRoot $PostgresServiceName
     }
-    else {
-        throw @"
-PostgreSQL is not running and no offline installer was found.
-Copy postgresql-*-windows-x64.exe into:
-  $postgresBundle
-See bundle/README.md
-"@
+    Write-Step 'Waiting for PostgreSQL to accept local connections'
+    if (-not (Wait-AmadbanPostgres $superPassword)) {
+        Write-Step 'PostgreSQL did not accept the saved superuser credentials on localhost:5432.'
+        throw 'PostgreSQL did not accept connections. Check the PostgreSQL service and the saved credentials.'
     }
-    if (-not (Test-PostgresReady $superPassword)) { throw 'PostgreSQL installed but not accepting connections' }
 }
 
 Write-Step 'Preparing the Amadban PostgreSQL database'
@@ -275,7 +304,10 @@ else { throw 'Amadban.exe or Amadban.dll missing in publish' }
 
 $scAction = if ($svc) { 'config' } else { 'create' }
 sc.exe $scAction $serviceName binPath= $binPath start= auto DisplayName= "Amadban hospital LAN" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "sc.exe $scAction failed" }
+if ($LASTEXITCODE -ne 0) {
+    Write-Step "Windows service registration failed (sc.exe $scAction exit code $LASTEXITCODE)"
+    throw "sc.exe $scAction failed."
+}
 
 $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
 $envList = $envVars.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }
@@ -305,7 +337,10 @@ do {
     if (-not $ready) { Start-Sleep -Seconds 1 }
 } until ($ready -or [DateTime]::UtcNow -ge $deadline -or (Get-Service $serviceName).Status -eq 'Stopped')
 
-if (-not $ready) { throw "Amadban did not respond on TCP port $LanPort. See the Application event log and check for a port conflict." }
+if (-not $ready) {
+    Write-Step "Amadban did not answer on port $LanPort (service status: $((Get-Service $serviceName).Status))"
+    throw "Amadban did not respond on TCP port $LanPort. See the Application event log and check for a port conflict."
+}
 
 Write-Step "Amadban login page verified on TCP port $LanPort; configuring Windows Firewall"
 $ruleName = 'Amadban HTTP (LAN)'

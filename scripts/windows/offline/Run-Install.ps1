@@ -12,11 +12,13 @@ $tmp = $null
 
 try {
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    $version = [Environment]::OSVersion.Version
+    $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $build = [int]$windows.CurrentBuildNumber
+    $version = "$build.$($windows.UBR) ($($windows.InstallationType))"
     Set-Content -LiteralPath $logPath -Encoding UTF8 -Value "Amadban offline setup | $(Get-Date -Format o) | Windows $version | PowerShell $($PSVersionTable.PSVersion)"
     Write-Host "Setup log: $logPath"
     if (-not [Environment]::Is64BitProcess -or
-        $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $version.Build -lt 17763) {
+        $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $build -lt 17763) {
         throw 'This bundle requires x64 Windows Server 2019 or a newer supported x64 Windows release.'
     }
 

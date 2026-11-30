@@ -1,6 +1,12 @@
 name: Build Windows offline flash bundle
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/windows/offline/**'
+      - 'scripts/package-windows-offline.sh'
+      - 'bundle/**'
+      - '.github/workflows/build-windows-offline-release.yml'
   push:
     branches: [main]
     paths:
@@ -17,7 +23,7 @@ on:
       - 'offline-v*'
 
 concurrency:
-  group: offline-flash-bundle
+  group: offline-flash-bundle-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -53,6 +59,7 @@ jobs:
           name: Amadban-Offline-Windows
           path: dist/Amadban-Offline-Windows.zip
           retention-days: 90
+          compression-level: 0
 
       - name: Publish GitHub Release (tags only)
         if: github.ref_type == 'tag'
@@ -60,3 +67,126 @@ jobs:
         with:
           files: dist/Amadban-Offline-Windows.zip
           generate_release_notes: true
+
+  verify-install:
+    if: github.event_name == 'pull_request'
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Amadban-Offline-Windows
+
+      - name: Install from the Windows bundle
+        shell: powershell
+        run: |
+          Expand-Archive Amadban-Offline-Windows.zip -DestinationPath offline
+          $bundle = (Get-ChildItem offline -Directory | Select-Object -First 1).FullName
+          $vc = Join-Path $bundle 'postgres\vcredist\VC_redist.x64.exe'
+          Move-Item -LiteralPath $vc -Destination "$vc.disabled"
+          & "$bundle\INSTALL.bat" --no-pause
+          if ($LASTEXITCODE -eq 0) { throw 'Incomplete bundle should fail' }
+          if (Get-Service Amadban -ErrorAction SilentlyContinue) { throw 'Incomplete bundle created the service' }
+          Move-Item -LiteralPath "$vc.disabled" -Destination $vc
+
+          $schema = Join-Path $bundle 'app\database\schema.sql'
+          Move-Item -LiteralPath $schema -Destination "$schema.backup"
+          Set-Content -LiteralPath $schema -Value 'Corrupted test file'
+          & "$bundle\INSTALL.bat" --no-pause
+          if ($LASTEXITCODE -eq 0) { throw 'A corrupted file should fail verification' }
+          if (Get-Service Amadban -ErrorAction SilentlyContinue) { throw 'Corrupted bundle created the service' }
+          Move-Item -LiteralPath "$schema.backup" -Destination $schema -Force
+
+          $dbConflict = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 5432)
+          $dbConflict.ExclusiveAddressUse = $true
+          $dbConflict.Start()
+          try {
+            & "$bundle\INSTALL.bat" --no-pause
+            if ($LASTEXITCODE -ne 0) { throw 'Offline installation failed with the default database port occupied' }
+          }
+          finally { $dbConflict.Stop() }
+          if (-not (Select-String -LiteralPath "$env:ProgramData\Amadban\install.log" -SimpleMatch 'Setup succeeded.')) {
+            throw 'Successful installation was not logged'
+          }
+          $envFile = 'C:\Amadban\config\service.env'
+          $dbPort = Get-Content $envFile | Where-Object { $_ -match '^AMADBAN_DB_PORT=' }
+          if ($dbPort -notmatch '^AMADBAN_DB_PORT=(\d+)$' -or $dbPort -eq 'AMADBAN_DB_PORT=5432') {
+            throw 'Setup did not select an alternate database port'
+          }
+          $first = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+          if ($first -notmatch '^ASPNETCORE_URLS=http://0\.0\.0\.0:(\d+)$') { throw 'Missing configured port' }
+          $port = [int]$Matches[1]
+          if ($port -lt 20000 -or $port -gt 49151) { throw "Unexpected setup port: $port" }
+
+          Stop-Service Amadban
+          Stop-Service postgresql-amadban
+          if ((Get-Service Amadban).ServicesDependedOn.Name -notcontains 'postgresql-amadban') {
+            throw 'Windows service is missing its PostgreSQL startup dependency'
+          }
+          Move-Item -LiteralPath 'C:\Amadban\publish' -Destination 'C:\Amadban\publish.previous'
+          & "$bundle\INSTALL.bat" --no-pause
+          if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed to recover the stopped database service' }
+          $second = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+          if ($first -ne $second) { throw 'Reinstall changed the configured port' }
+          if (-not (Select-String -LiteralPath "$env:ProgramData\Amadban\install.log" -SimpleMatch 'Restoring application files from an interrupted update')) {
+            throw 'The interrupted update was not recovered'
+          }
+          $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
+          if ($rule.LocalPort -ne "$port") { throw 'Unexpected Windows Firewall port' }
+
+          Stop-Service Amadban
+          $lanConflict = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+          $lanConflict.ExclusiveAddressUse = $true
+          $lanConflict.Start()
+          try {
+            & "$bundle\INSTALL.bat" --no-pause
+            if ($LASTEXITCODE -ne 0) { throw 'Offline reinstall failed with the saved LAN port occupied' }
+            $newUrl = Get-Content $envFile | Where-Object { $_ -match '^ASPNETCORE_URLS=' }
+            if ($newUrl -eq $first -or $newUrl -notmatch '^ASPNETCORE_URLS=http://0\.0\.0\.0:(\d+)$') {
+              throw 'Setup did not choose an alternate LAN port'
+            }
+            $newPort = $Matches[1]
+            $rule = Get-NetFirewallRule -DisplayName 'Amadban HTTP (LAN)' | Get-NetFirewallPortFilter
+            if ($rule.LocalPort -ne $newPort) { throw 'Firewall did not follow the new LAN port' }
+            $newDbPort = Get-Content $envFile | Where-Object { $_ -match '^AMADBAN_DB_PORT=' }
+            if ($newDbPort -ne $dbPort) { throw 'Reinstall changed the database port' }
+          }
+          finally { $lanConflict.Stop() }
+
+      - name: Verify administrator login and operational pages
+        shell: powershell
+        run: |
+          $config = @{}
+          Get-Content -LiteralPath 'C:\Amadban\config\service.env' | ForEach-Object {
+            if ($_ -match '^([^#=]+)=(.*)$') { $config[$Matches[1]] = $Matches[2] }
+          }
+          $base = $config['ASPNETCORE_URLS'].Replace('0.0.0.0', '127.0.0.1')
+          $adminPassword = $config['AMADBAN_ADMIN_PASSWORD']
+          if (-not $adminPassword) { throw 'The administrator password was not initialized' }
+
+          $login = Invoke-WebRequest -Uri "$base/Login" -UseBasicParsing -SessionVariable session -TimeoutSec 15
+          $token = [regex]::Match($login.Content, 'name="__RequestVerificationToken"[^>]*value="([^"]+)"')
+          if (-not $token.Success) { throw 'Login page did not return an antiforgery token' }
+          $body = @{
+            Username = 'admin'
+            Password = $adminPassword
+            __RequestVerificationToken = [System.Net.WebUtility]::HtmlDecode($token.Groups[1].Value)
+          }
+          Invoke-WebRequest -Uri "$base/Login" -UseBasicParsing -WebSession $session -TimeoutSec 15 -Method Post -Body $body | Out-Null
+          if ($session.Cookies.GetCookies([uri]$base)['Amadban.Session'] -eq $null) {
+            throw 'Administrator login did not create an authenticated session'
+          }
+
+          foreach ($path in @('/Index', '/Stock', '/Invoices/New', '/Bank')) {
+            $page = Invoke-WebRequest -Uri "$base$path" -UseBasicParsing -WebSession $session -TimeoutSec 15
+            if ($page.StatusCode -ne 200 -or $page.BaseResponse.ResponseUri.AbsolutePath -in @('/Login', '/Denied', '/Error')) {
+              throw "Authenticated page did not load: $path"
+            }
+            Write-Host "Verified $path"
+          }
+          foreach ($path in @('/site.css', '/site.js', '/icons.svg')) {
+            $asset = Invoke-WebRequest -Uri "$base$path" -UseBasicParsing -TimeoutSec 15
+            if ($asset.StatusCode -ne 200 -or -not $asset.RawContentLength) { throw "Local asset did not load: $path" }
+            Write-Host "Verified $path"
+          }
